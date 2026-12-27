@@ -154,7 +154,7 @@ enum TagsCommand {
 
 #[derive(clap::Args, Debug)]
 struct TagOperationParameters {
-    /// ID of the task (must be prefixed with the provider id e.g. P-888, or J-ID-999)
+    /// ID of the task (must be prefixed with the provider id e.g. P/888 or J/ID-999)
     id: String,
 
     // Tag/Label names

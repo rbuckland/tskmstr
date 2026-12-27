@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 #[allow(unused_imports)]
 use log::{debug, error, info, warn};
 use std::collections::HashSet;
@@ -20,7 +20,8 @@ use crate::providers::jira::methods::{
     remove_labels_from_jira_issue, view_issue_jira,
 };
 
-const ERRMSG_DEFAULT_PROVIDER: &str = "No default provider was found. Ensure you have {defaults.for_newtasks: true} for your chosen provider";
+const ERRMSG_DEFAULT_PROVIDER: &str =
+    "No default provider was found. Set defaults.for_new_tasks to true for your chosen store.";
 
 /// add a new task is either
 /// add a new task to the default todo provider
@@ -38,13 +39,9 @@ pub async fn add_new_task(
 
     let x = match provider_id {
         None => config
-            .find_default_provider()
-            .expect(ERRMSG_DEFAULT_PROVIDER)
-            .unwrap_or_else(|| panic!("{}", ERRMSG_DEFAULT_PROVIDER)),
-        Some(provider) => config
-            .find_provider_for_issue(provider)
-            .expect("The todo provider id was invalid")
-            .unwrap(),
+            .find_default_provider()?
+            .ok_or_else(|| anyhow!(ERRMSG_DEFAULT_PROVIDER))?,
+        Some(provider) => resolve_store(config, provider)?,
     };
 
     // Add the logic to call the appropriate add_new_task function based on the provider
@@ -64,24 +61,38 @@ pub async fn add_new_task(
     Ok(())
 }
 
+fn resolve_store(config: &AppConfig, id: &str) -> Result<TaskIssueProvider> {
+    config.find_provider_by_id(id)?.ok_or_else(|| {
+        anyhow!(
+            "No issue store with id '{}'. Known stores: {:?}",
+            id,
+            config.provider_ids()
+        )
+    })
+}
+
+fn resolve_issue(config: &AppConfig, id: &str) -> Result<(TaskIssueProvider, String)> {
+    let (store, issue) = id
+        .split_once('/')
+        .filter(|(store, issue)| !store.is_empty() && !issue.is_empty() && !issue.contains('/'))
+        .ok_or_else(|| {
+            anyhow!(
+                "Issue id '{}' is invalid: expected <store_id>/<issue>, e.g. P/78. Known stores: {:?}",
+                id,
+                config.provider_ids()
+            )
+        })?;
+    Ok((resolve_store(config, store)?, issue.to_owned()))
+}
+
 pub async fn remove_tags_from_task(
     app_config: &AppConfig,
     provider_and_issue: String,
     tags: &HashSet<String>,
 ) -> Result<(), anyhow::Error> {
-    let details: Vec<&str> = provider_and_issue.split('/').collect();
-    let provider_id = details
-        .first()
-        .unwrap_or_else(|| panic!("Provider ID was invalid"));
-    let issue_id = details
-        .get(1)
-        .unwrap_or_else(|| panic!("Issue ID was invalid"))
-        .to_string();
-    let repository = &app_config
-        .find_provider_by_id(provider_id)?
-        .unwrap_or_else(|| panic!("Provider was not found"));
+    let (repository, issue_id) = resolve_issue(app_config, &provider_and_issue)?;
 
-    match repository {
+    match &repository {
         TaskIssueProvider::GitHub(github_config, repo_config) => {
             remove_labels_from_github_issue(repo_config, github_config, &issue_id, tags).await?
         }
@@ -101,19 +112,9 @@ pub async fn add_tags_to_task(
     provider_and_issue: String,
     tags: &HashSet<String>,
 ) -> Result<(), anyhow::Error> {
-    let details: Vec<&str> = provider_and_issue.split('/').collect();
-    let provider_id = details
-        .first()
-        .unwrap_or_else(|| panic!("Provider ID was invalid"));
-    let issue_id = details
-        .get(1)
-        .unwrap_or_else(|| panic!("Issue ID was invalid"))
-        .to_string();
-    let repository = &app_config
-        .find_provider_by_id(provider_id)?
-        .unwrap_or_else(|| panic!("Provider was not found"));
+    let (repository, issue_id) = resolve_issue(app_config, &provider_and_issue)?;
 
-    match repository {
+    match &repository {
         TaskIssueProvider::GitHub(github_config, repo_config) => {
             add_labels_to_github_issue(repo_config, github_config, &issue_id, tags).await?
         }
@@ -130,19 +131,9 @@ pub async fn add_tags_to_task(
 }
 
 pub async fn close_task(app_config: &AppConfig, provider_and_issue: String) -> Result<()> {
-    let details: Vec<&str> = provider_and_issue.split('/').collect();
-    let provider_id = details
-        .first()
-        .unwrap_or_else(|| panic!("Provider ID was invalid"));
-    let issue_id = details
-        .get(1)
-        .unwrap_or_else(|| panic!("Issue ID was invalid"))
-        .to_string();
-    let repository = &app_config
-        .find_provider_by_id(provider_id)?
-        .unwrap_or_else(|| panic!("Provider was not found"));
+    let (repository, issue_id) = resolve_issue(app_config, &provider_and_issue)?;
 
-    match repository {
+    match &repository {
         TaskIssueProvider::GitHub(github_config, repo_config) => {
             close_task_github(github_config, repo_config, &issue_id).await?
         }
@@ -162,19 +153,9 @@ pub async fn comment_task(
     provider_and_issue: String,
     comment: String,
 ) -> Result<()> {
-    let details: Vec<&str> = provider_and_issue.split('/').collect();
-    let provider_id = details
-        .first()
-        .unwrap_or_else(|| panic!("Provider ID was invalid"));
-    let issue_id = details
-        .get(1)
-        .unwrap_or_else(|| panic!("Issue ID was invalid"))
-        .to_string();
-    let repository = &app_config
-        .find_provider_by_id(provider_id)?
-        .unwrap_or_else(|| panic!("Provider was not found"));
+    let (repository, issue_id) = resolve_issue(app_config, &provider_and_issue)?;
 
-    match repository {
+    match &repository {
         TaskIssueProvider::GitHub(github_config, repo_config) => {
             add_comment_to_github_issue(
                 repo_config,
@@ -199,32 +180,69 @@ pub async fn comment_task(
 /// Fetch the full detail (description, comments) of one issue, given its
 /// `<store_id>/<issue>` id, from whichever provider owns it.
 pub async fn view_task(app_config: &AppConfig, provider_and_issue: &str) -> Result<IssueDetail> {
-    let (provider_id, issue_id) = provider_and_issue.split_once('/').ok_or_else(|| {
-        anyhow::anyhow!(
-            "Issue id '{}' is invalid: expected <store_id>/<issue>, e.g. P/78. Known stores: {:?}",
-            provider_and_issue,
-            app_config.provider_ids()
-        )
-    })?;
-    let repository = app_config
-        .find_provider_by_id(provider_id)?
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "No issue store with id '{}'. Known stores: {:?}",
-                provider_id,
-                app_config.provider_ids()
-            )
-        })?;
-
+    let (repository, issue_id) = resolve_issue(app_config, provider_and_issue)?;
     match &repository {
         TaskIssueProvider::GitHub(github_config, repo_config) => {
-            view_issue_github(github_config, repo_config, issue_id).await
+            view_issue_github(github_config, repo_config, &issue_id).await
         }
         TaskIssueProvider::GitLab(gitlab_config, repo_config) => {
-            view_issue_gitlab(gitlab_config, repo_config, issue_id).await
+            view_issue_gitlab(gitlab_config, repo_config, &issue_id).await
         }
         TaskIssueProvider::Jira(jira_config, project_config) => {
-            view_issue_jira(jira_config, project_config, issue_id).await
+            view_issue_jira(jira_config, project_config, &issue_id).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> AppConfig {
+        serde_yaml::from_str(
+            r#"
+colors: {tags: green, title: blue, issue_id: red}
+labels: {priority_labels: []}
+github.com:
+  - repositories:
+      - {id: P, color: blue, owner: example, repo: fixture}
+"#,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn unknown_store_reports_configured_ids() {
+        let error = add_tags_to_task(&config(), "p/60".into(), &HashSet::new())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("No issue store with id 'p'"));
+        assert!(error.contains("Known stores: [\"P\"]"));
+    }
+
+    #[tokio::test]
+    async fn new_task_requires_a_known_or_default_store() {
+        let config = config();
+        let error = add_new_task(&Some("p".into()), &config, "title", "", &None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("No issue store with id 'p'"));
+
+        let error = add_new_task(&None, &config, "title", "", &None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), ERRMSG_DEFAULT_PROVIDER);
+    }
+
+    #[test]
+    fn validate_issue_id_before_dispatch() {
+        let config = config();
+        for invalid in ["60", "/60", "P/", "P/60/extra"] {
+            let error = resolve_issue(&config, invalid).unwrap_err();
+            assert!(error.to_string().contains("expected <store_id>/<issue>"));
+        }
+        let (_, issue) = resolve_issue(&config, "P/60").unwrap();
+        assert_eq!(issue, "60");
     }
 }

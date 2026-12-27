@@ -434,7 +434,8 @@ tskmstr close JIRA/ABC-123
 ```
 
 Replace `<issue_id>` with the ID of the task you want to close. (e.g. `Ⓐ/22`, `gh2/444`)
-The issue ID is listed when you run `tskmstr` or `tskmstr list [-i <id>]`
+The issue ID is listed when you run `tskmstr` or `tskmstr list [-i <id>]`.
+Store IDs are case-sensitive. For example, use `P/60` if the store is listed as `P`.
 
 ### Commenting on a task
 
